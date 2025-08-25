@@ -1,0 +1,232 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: TRATON TMS Data Ingestion System - Serverless Architecture
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues:
+    - dev
+    - staging
+    - production
+    Description: Deployment environment
+  ProjectName:
+    Type: String
+    Default: traton-tms-data-ingestion
+    Description: Project name for resource naming
+Globals:
+  Function:
+    Runtime: python3.11
+    Timeout: 30
+    MemorySize: 128
+    Environment:
+      Variables:
+        DYNAMODB_TABLE:
+          Ref: DataIngestionTable
+        S3_BUCKET:
+          Ref: WeeklySummariesBucket
+    Tags:
+      Environment:
+        Ref: Environment
+      Project:
+        Ref: ProjectName
+      Owner: platform-enablement-team
+      CostCenter: traton-tms
+      ManagedBy: sam
+      BusinessUnit: TRATON
+      Application: TMS-ModularSystem
+Resources:
+  DataIngestionTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: ${ProjectName}-${Environment}-table
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: id
+        AttributeType: S
+      KeySchema:
+      - AttributeName: id
+        KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      Tags:
+      - Key: Environment
+        Value:
+          Ref: Environment
+      - Key: Project
+        Value:
+          Ref: ProjectName
+  WeeklySummariesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName:
+        Fn::Sub: ${ProjectName}-summaries-${AWS::AccountId}-${Environment}
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        - ServerSideEncryptionByDefault:
+            SSEAlgorithm: AES256
+      Tags:
+      - Key: Environment
+        Value:
+          Ref: Environment
+      - Key: Project
+        Value:
+          Ref: ProjectName
+  DataIngestionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${ProjectName}-api
+      CodeUri: DataIngestionFunction
+      Handler: lambda_function.lambda_handler
+      Events:
+        DataIngestionApi:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: DataIngestionApi
+            Path: /data
+            Method: POST
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: DataIngestionTable
+      - S3ReadPolicy:
+          BucketName:
+            Ref: WeeklySummariesBucket
+      - S3WritePolicy:
+          BucketName:
+            Ref: WeeklySummariesBucket
+      - Statement:
+        - Effect: Allow
+          Action:
+          - logs:CreateLogGroup
+          - logs:CreateLogStream
+          - logs:PutLogEvents
+          Resource:
+            Fn::Sub: arn:aws:logs:${AWS::Region}:${AWS::AccountId}:*
+    Metadata:
+      SamResourceId: DataIngestionFunction
+  WeeklySummaryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: weekly-summary-generator
+      CodeUri: WeeklySummaryFunction
+      Handler: weekly_summary.lambda_handler
+      Timeout: 60
+      Events:
+        WeeklySchedule:
+          Type: Schedule
+          Properties:
+            Schedule:
+              Fn::Sub:
+              - rate(${ScheduleRate})
+              - ScheduleRate:
+                  Fn::If:
+                  - IsProduction
+                  - 7 days
+                  - 1 day
+            Description: Trigger weekly summary generation
+      Policies:
+      - DynamoDBReadPolicy:
+          TableName:
+            Ref: DataIngestionTable
+      - S3WritePolicy:
+          BucketName:
+            Ref: WeeklySummariesBucket
+      - Statement:
+        - Effect: Allow
+          Action:
+          - dynamodb:Scan
+          - dynamodb:Query
+          Resource:
+            Fn::GetAtt:
+            - DataIngestionTable
+            - Arn
+    Metadata:
+      SamResourceId: WeeklySummaryFunction
+  DataIngestionApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name:
+        Fn::Sub: ${ProjectName}-${Environment}-api
+      StageName:
+        Ref: Environment
+      Cors:
+        AllowMethods: '''POST, OPTIONS'''
+        AllowHeaders: '''Content-Type, X-Amz-Date, Authorization, X-Api-Key, X-Amz-Security-Token'''
+        AllowOrigin: '''*'''
+      Tags:
+        Environment:
+          Ref: Environment
+        Project:
+          Ref: ProjectName
+  DataIngestionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: /aws/lambda/${DataIngestionFunction}
+      RetentionInDays:
+        Fn::If:
+        - IsProduction
+        - 30
+        - 7
+  WeeklySummaryLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: /aws/lambda/${WeeklySummaryFunction}
+      RetentionInDays:
+        Fn::If:
+        - IsProduction
+        - 30
+        - 7
+Conditions:
+  IsProduction:
+    Fn::Equals:
+    - Ref: Environment
+    - production
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway endpoint URL for data ingestion
+    Value:
+      Fn::Sub: https://${DataIngestionApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/data
+    Export:
+      Name:
+        Fn::Sub: ${AWS::StackName}-ApiEndpoint
+  DynamoDBTableName:
+    Description: DynamoDB table name
+    Value:
+      Ref: DataIngestionTable
+    Export:
+      Name:
+        Fn::Sub: ${AWS::StackName}-DynamoDBTable
+  S3BucketName:
+    Description: S3 bucket for weekly summaries
+    Value:
+      Ref: WeeklySummariesBucket
+    Export:
+      Name:
+        Fn::Sub: ${AWS::StackName}-S3Bucket
+  DataIngestionFunctionArn:
+    Description: Data ingestion Lambda function ARN
+    Value:
+      Fn::GetAtt:
+      - DataIngestionFunction
+      - Arn
+    Export:
+      Name:
+        Fn::Sub: ${AWS::StackName}-DataIngestionArn
+  WeeklySummaryFunctionArn:
+    Description: Weekly summary Lambda function ARN
+    Value:
+      Fn::GetAtt:
+      - WeeklySummaryFunction
+      - Arn
+    Export:
+      Name:
+        Fn::Sub: ${AWS::StackName}-WeeklySummaryArn
