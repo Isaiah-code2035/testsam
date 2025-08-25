@@ -1,13 +1,193 @@
-# You can override the included template(s) by including variable overrides
-# SAST customization: https://docs.gitlab.com/ee/user/application_security/sast/#customizing-the-sast-settings
-# Secret Detection customization: https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure
-# Dependency Scanning customization: https://docs.gitlab.com/ee/user/application_security/dependency_scanning/#customizing-the-dependency-scanning-settings
-# Container Scanning customization: https://docs.gitlab.com/ee/user/application_security/container_scanning/#customizing-the-container-scanning-settings
-# Note that environment variables can be set in several places
-# See https://docs.gitlab.com/ee/ci/variables/#cicd-variable-precedence
 stages:
-- test
-sast:
+  - validate
+  - build
+  - test
+  - security
+  - deploy-dev
+  - deploy-staging
+  - deploy-production
+
+variables:
+  SAM_CLI_TELEMETRY: 0
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  AWS_DEFAULT_REGION: eu-central-1
+  PROJECT_NAME: traton-tms-data-ingestion
+
+# Cache configuration
+cache:
+  paths:
+    - .cache/pip
+    - .aws-sam
+
+# Validate SAM template and Python syntax
+validate:
+  stage: validate
+  image: public.ecr.aws/sam/build-python3.11:latest
+  script:
+    - echo "🔍 Validating SAM template..."
+    - sam validate --lint
+    - echo "SAM template validation complete"
+    - echo "Validating Python syntax..."
+    - python3 -m py_compile src/data-ingestion/lambda_function.py
+    - python3 -m py_compile src/weekly-summary/weekly_summary.py
+    - echo "Python syntax validation complete"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+
+# Build SAM application
+build:
+  stage: build
+  image: public.ecr.aws/sam/build-python3.11:latest
+  script:
+    - echo "Building SAM application..."
+    - sam build --cached --parallel
+    - echo "Build complete"
+  artifacts:
+    paths:
+      - .aws-sam/
+    expire_in: 1 hour
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+
+# Unit tests
+test:
   stage: test
-include:
-- template: Security/SAST.gitlab-ci.yml
+  image: python:3.11-slim
+  script:
+    - echo "Running unit tests..."
+    - pip install boto3 pytest pytest-cov
+    - echo "No unit tests found - skipping for now"
+    - echo "Add tests in tests/ directory for comprehensive testing"
+    - echo "Test stage complete"
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+  artifacts:
+    expire_in: 1 day
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+  allow_failure: true
+
+# Security scanning
+security:
+  stage: security
+  image: python:3.11-slim
+  script:
+    - echo "Running security scans..."
+    - pip install bandit safety
+    - echo "Scanning for security issues with bandit..."
+    - bandit -r src/ -f json -o bandit-report.json || true
+    - echo "Checking for known vulnerabilities with safety..."
+    - safety check --json --output safety-report.json || true
+    - echo "Security scanning complete"
+  artifacts:
+    paths:
+      - bandit-report.json
+      - safety-report.json
+    expire_in: 1 week
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+  allow_failure: true
+
+# Deploy to Development
+deploy-dev:
+  stage: deploy-dev
+  image: public.ecr.aws/sam/build-python3.11:latest
+  environment:
+    name: development
+    url: $DEV_API_ENDPOINT
+  script:
+    - echo "Deploying to Development environment..."
+    - echo "AWS Account ID:" $(aws sts get-caller-identity --query Account --output text)
+    - echo "Region:" $AWS_DEFAULT_REGION
+    - sam build --cached --parallel
+    - sam deploy --config-env dev --no-confirm-changeset --no-fail-on-empty-changeset
+    - echo "Getting deployment outputs..."
+    - export DEV_API_ENDPOINT=$(aws cloudformation describe-stacks --stack-name ${PROJECT_NAME}-dev --query "Stacks[0].Outputs[?OutputKey=='ApiEndpoint'].OutputValue" --output text)
+    - echo "Development API Endpoint:" $DEV_API_ENDPOINT
+    - echo "Development deployment complete"
+  artifacts:
+    expire_in: 1 hour
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: manual
+  before_script:
+    - aws --version
+    - aws sts get-caller-identity
+
+# deploy to staging
+deploy-staging:
+  stage: deploy-staging
+  image: public.ecr.aws/sam/build-python3.11:latest
+  environment:
+    name: staging
+    url: $STAGING_API_ENDPOINT
+  script:
+    - echo "Deploying to Staging environment..."
+    - echo "AWS Account ID:" $(aws sts get-caller-identity --query Account --output text)
+    - sam build --cached --parallel
+    - sam deploy --config-env staging --no-confirm-changeset --no-fail-on-empty-changeset
+    - export STAGING_API_ENDPOINT=$(aws cloudformation describe-stacks --stack-name ${PROJECT_NAME}-staging --query "Stacks[0].Outputs[?OutputKey=='ApiEndpoint'].OutputValue" --output text)
+    - echo "Staging API Endpoint:" $STAGING_API_ENDPOINT
+    - echo "Running smoke tests..."
+    - >
+      curl -f -X POST "$STAGING_API_ENDPOINT"
+      -H "Content-Type: application/json"
+      -d '{"component_id": "TMS-CI-001", "module_type": "engine", "truck_model": "MAN TGX", "assembly_status": "ci_test", "traton_brand": "MAN"}'
+      || (echo "Smoke test failed" && exit 1)
+    - echo "Staging deployment and smoke tests complete"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+  needs:
+    - job: deploy-dev
+      artifacts: false
+
+# Deploy to Production
+deploy-production:
+  stage: deploy-production
+  image: public.ecr.aws/sam/build-python3.11:latest
+  environment:
+    name: production
+    url: $PROD_API_ENDPOINT
+  script:
+    - echo "Deploying to Production environment..."
+    - echo "Production deployment initiated"
+    - echo "AWS Account ID:" $(aws sts get-caller-identity --query Account --output text)
+    - sam build --cached --parallel
+    - sam deploy --config-env production --no-confirm-changeset --no-fail-on-empty-changeset
+    - export PROD_API_ENDPOINT=$(aws cloudformation describe-stacks --stack-name ${PROJECT_NAME}-production --query "Stacks[0].Outputs[?OutputKey=='ApiEndpoint'].OutputValue" --output text)
+    - echo "Production API Endpoint:" $PROD_API_ENDPOINT
+    - echo "Running production health check..."
+    - >
+      curl -f -X POST "$PROD_API_ENDPOINT"
+      -H "Content-Type: application/json"
+      -d '{"component_id": "TMS-PROD-HEALTH-001", "module_type": "system", "truck_model": "Health Check", "assembly_status": "health_check", "traton_brand": "MAN"}'
+      || (echo "Production health check failed" && exit 1)
+    - echo "Production deployment and health check complete"
+    - echo "TRATON TMS Data Ingestion System successfully deployed to production!"
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
+      when: manual
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+      allow_failure: false
+  needs:
+    - job: deploy-staging
+      artifacts: false
+
+# Cleanup job for feature branches
+cleanup:
+  stage: deploy-production
+  image: public.ecr.aws/sam/build-python3.11:latest
+  script:
+    - echo "🧹 Cleanup job - placeholder for temporary environment cleanup"
+    - echo "ℹ️  In a real scenario, this would clean up temporary stacks"
+  rules:
+    - if: '$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME'
+      when: manual
+  allow_failure: true

@@ -1,0 +1,85 @@
+# SAM configuration file for TRATON TMS Data Ingestion System
+
+version = 0.1
+
+[default.global.parameters]
+stack_name = "traton-tms-data-ingestion"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+region = "eu-central-1"
+image_repositories = []
+
+[default.package.parameters]
+resolve_s3 = true
+
+[default.sync.parameters]
+watch = true
+
+[default.local_start_api.parameters]
+warm_containers = "EAGER"
+env_vars = "env.json"
+
+[default.local_start_lambda.parameters]
+warm_containers = "EAGER"
+
+# Environment-specific configurations
+[dev.deploy.parameters]
+stack_name = "traton-tms-data-ingestion-dev"
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = [
+  "Environment=dev",
+  "ProjectName=traton-tms-data-ingestion"
+]
+tags = [
+  "Environment=dev",
+  "Project=traton-tms-data-ingestion",
+  "Owner=platform-enablement-team",
+  "CostCenter=traton-tms",
+  "ManagedBy=sam",
+  "BusinessUnit=TRATON",
+  "Application=TMS-ModularSystem"
+]
+
+[staging.deploy.parameters]
+stack_name = "traton-tms-data-ingestion-staging"
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = [
+  "Environment=staging",
+  "ProjectName=traton-tms-data-ingestion"
+]
+tags = [
+  "Environment=staging",
+  "Project=traton-tms-data-ingestion",
+  "Owner=platform-enablement-team",
+  "CostCenter=traton-tms",
+  "ManagedBy=sam",
+  "BusinessUnit=TRATON",
+  "Application=TMS-ModularSystem"
+]
+
+[production.deploy.parameters]
+stack_name = "traton-tms-data-ingestion-production"
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = [
+  "Environment=production",
+  "ProjectName=traton-tms-data-ingestion"
+]
+tags = [
+  "Environment=production",
+  "Project=traton-tms-data-ingestion",
+  "Owner=platform-enablement-team",
+  "CostCenter=traton-tms",
+  "ManagedBy=sam",
+  "BusinessUnit=TRATON",
+  "Application=TMS-ModularSystem"
+]

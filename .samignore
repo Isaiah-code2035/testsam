@@ -1,0 +1,14 @@
+# SAM ignore file - excludes files from Lambda packages
+*.md
+*.tf
+*.tfvars*
+*.sh
+privkey
+*.json
+samconfig.toml
+template.yaml
+.git/
+.aws-sam/
+__pycache__/
+*.pyc
+.DS_Store
